@@ -11,7 +11,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     AGENT=mcts \
     MCTS_SIMS=128 \
     C_PUCT=1.5 \
-    CHECKPOINT=/app/models/gomoku_az_9x9_5.pt
+    CHECKPOINT=/app/models/gomoku_az_15x15_5.pt \
+    LOSS_GAMES_DIR=/app/data/loss_games
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends build-essential && \

@@ -145,7 +145,7 @@
 <body>
   <div class="page">
     <h1>Pure AlphaZero Gomoku</h1>
-    <div class="sub">最小网页对战版。可选先手/后手，直接和当前模型下棋。</div>
+    <div class="sub">前端维护棋盘状态，后端只做无状态下一步推荐。</div>
 
     <div class="controls">
       <label>
@@ -196,6 +196,7 @@
 
     let config = null;
     let state = null;
+    let gameReported = false;
 
     async function getJSON(url) {
       const res = await fetch(url);
@@ -211,6 +212,95 @@
       });
       if (!res.ok) throw new Error(`Request failed: ${res.status}`);
       return await res.json();
+    }
+
+    async function reportLossGameIfNeeded() {
+      if (!state || !state.done || gameReported) return;
+      if (state.winner === 0 || state.winner === state.ai_player) return;
+      await postJSON("/api/report_game", {
+        winner: state.winner,
+        ai_player: state.ai_player,
+        board: state.board,
+        moves: state.history,
+      });
+      gameReported = true;
+    }
+
+    function emptyBoard(size) {
+      return Array.from({ length: size }, () => Array.from({ length: size }, () => 0));
+    }
+
+    function cloneBoard(board) {
+      return board.map((row) => row.slice());
+    }
+
+    function actionToCoords(action, boardSize) {
+      return [Math.floor(action / boardSize), action % boardSize];
+    }
+
+    function boardToText(board) {
+      const symbols = { 1: "X", "-1": "O", 0: "." };
+      const boardSize = board.length;
+      const header = `   ${Array.from({ length: boardSize }, (_, i) => String(i + 1).padStart(2, " ")).join(" ")}`;
+      const rows = [header];
+      for (let r = 0; r < boardSize; r += 1) {
+        const rowText = board[r].map((v) => symbols[v]).map((ch) => String(ch).padStart(2, " ")).join(" ");
+        rows.push(`${String(r + 1).padStart(2, " ")} ${rowText}`);
+      }
+      return rows.join("\n");
+    }
+
+    function hasWinningLine(board, row, col, player, winLength) {
+      const dirs = [[1, 0], [0, 1], [1, 1], [1, -1]];
+      for (const [dr, dc] of dirs) {
+        let count = 1;
+        for (const sign of [1, -1]) {
+          let rr = row + dr * sign;
+          let cc = col + dc * sign;
+          while (rr >= 0 && rr < board.length && cc >= 0 && cc < board.length && board[rr][cc] === player) {
+            count += 1;
+            rr += dr * sign;
+            cc += dc * sign;
+          }
+        }
+        if (count >= winLength) return true;
+      }
+      return false;
+    }
+
+    function recalcTerminalStatus(lastMove) {
+      if (!state || !lastMove) return;
+      const { row, col, player } = lastMove;
+      if (hasWinningLine(state.board, row, col, player, state.win_length)) {
+        state.done = true;
+        state.winner = player;
+        if (player === state.human_player) {
+          state.status = "Game over: you win.";
+        } else {
+          state.status = "Game over: model wins.";
+        }
+        return;
+      }
+      if (state.board.every((r) => r.every((v) => v !== 0))) {
+        state.done = true;
+        state.winner = 0;
+        state.status = "Game over: draw.";
+      }
+    }
+
+    function appendHistory(player, row, col) {
+      const playerText = player === 1 ? "X" : "O";
+      state.history.push({ player: playerText, row, col });
+      state.history_text = state.history
+        .map((move, idx) => `${idx + 1}:${move.player}(${move.row + 1},${move.col + 1})`)
+        .join(" ");
+    }
+
+    function syncDerivedState() {
+      state.board_text = boardToText(state.board);
+      if (!state.done) {
+        state.status = state.current_player === state.human_player ? "Your turn." : "Model is thinking...";
+      }
     }
 
     function renderBoard() {
@@ -243,25 +333,132 @@
       renderBoard();
     }
 
-    async function refreshState() {
-      state = await getJSON("/api/state");
-      renderState();
+    async function requestSuggestion(board, currentPlayer) {
+      return await postJSON("/api/suggest_move", {
+        board,
+        current_player: currentPlayer,
+        agent: config.agent,
+      });
     }
 
     async function playMove(row, col) {
-      state = await postJSON("/api/move", { row, col });
+      if (!state || state.done || state.current_player !== state.human_player) return;
+      if (state.board[row][col] !== 0) return;
+
+      state.last_error = "";
+      state.board = cloneBoard(state.board);
+      state.board[row][col] = state.human_player;
+      appendHistory(state.human_player, row, col);
+      recalcTerminalStatus({ row, col, player: state.human_player });
+      if (state.done) {
+        syncDerivedState();
+        renderState();
+        return;
+      }
+
+      state.current_player = state.ai_player;
+      syncDerivedState();
       renderState();
+
+      try {
+        const suggestion = await requestSuggestion(state.board, state.ai_player);
+        const aiRow = Number(suggestion.row);
+        const aiCol = Number(suggestion.col);
+        if (
+          !Number.isInteger(aiRow) ||
+          !Number.isInteger(aiCol) ||
+          aiRow < 0 ||
+          aiCol < 0 ||
+          aiRow >= state.board_size ||
+          aiCol >= state.board_size ||
+          state.board[aiRow][aiCol] !== 0
+        ) {
+          throw new Error("AI returned an invalid move");
+        }
+        state.board[aiRow][aiCol] = state.ai_player;
+        appendHistory(state.ai_player, aiRow, aiCol);
+        recalcTerminalStatus({ row: aiRow, col: aiCol, player: state.ai_player });
+        if (!state.done) {
+          state.current_player = state.human_player;
+        }
+        syncDerivedState();
+      } catch (err) {
+        state.last_error = String(err);
+        state.status = "Failed to get AI move.";
+      }
+      renderState();
+      try {
+        await reportLossGameIfNeeded();
+      } catch (err) {
+        state.last_error = `Failed to report game: ${String(err)}`;
+        renderState();
+      }
     }
 
     async function newGame() {
-      state = await postJSON("/api/new_game", { human_first: firstMoveEl.value === "true" });
+      const humanFirst = firstMoveEl.value === "true";
+      state = {
+        board_size: config.board_size,
+        win_length: config.win_length,
+        board: emptyBoard(config.board_size),
+        human_player: humanFirst ? 1 : -1,
+        ai_player: humanFirst ? -1 : 1,
+        current_player: 1,
+        done: false,
+        winner: null,
+        status: "Your turn.",
+        history: [],
+        history_text: "",
+        board_text: "",
+        last_error: "",
+      };
+      gameReported = false;
+      syncDerivedState();
+      renderState();
+
+      if (!humanFirst) {
+        try {
+          const suggestion = await requestSuggestion(state.board, state.ai_player);
+          const [row, col] = actionToCoords(Number(suggestion.action), state.board_size);
+          if (state.board[row][col] !== 0) throw new Error("AI returned occupied cell");
+          state.board[row][col] = state.ai_player;
+          appendHistory(state.ai_player, row, col);
+          recalcTerminalStatus({ row, col, player: state.ai_player });
+          if (!state.done) state.current_player = state.human_player;
+          syncDerivedState();
+        } catch (err) {
+          state.last_error = String(err);
+          state.status = "Failed to get opening move.";
+        }
+        renderState();
+      }
+    }
+
+    function initStatelessState() {
+      state = {
+        board_size: config.board_size,
+        win_length: config.win_length,
+        board: emptyBoard(config.board_size),
+        human_player: 1,
+        ai_player: -1,
+        current_player: 1,
+        done: false,
+        winner: null,
+        status: "Your turn.",
+        history: [],
+        history_text: "",
+        board_text: "",
+        last_error: "",
+      };
+      gameReported = false;
+      syncDerivedState();
       renderState();
     }
 
     async function init() {
       config = await getJSON("/api/config");
       metaEl.textContent = `${config.board_size}x${config.board_size} connect-${config.win_length} | ${config.agent} | ${config.device} | ${config.params} params`;
-      await refreshState();
+      initStatelessState();
     }
 
     newGameBtn.addEventListener("click", newGame);

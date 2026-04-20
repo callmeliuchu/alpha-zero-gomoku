@@ -5,23 +5,21 @@ from __future__ import annotations
 
 import argparse
 import json
-import threading
-from dataclasses import dataclass, field
+import os
+from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import numpy as np
+
 from gomoku_alphazero import (
-    GomokuEnv,
     action_to_coords,
-    board_to_string,
     choose_ai_action,
     choose_device,
-    coords_to_action,
     count_parameters,
     parameter_size_mib,
     resolve_game_config,
-    winner_to_text,
 )
 
 
@@ -30,7 +28,7 @@ INDEX_HTML_PATH = Path(__file__).with_name("web").joinpath("index.html")
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Play Gomoku against a pure AlphaZero model in the browser")
-    parser.add_argument("--checkpoint", type=Path, default=Path("gomoku_az_9x9_5.pt"))
+    parser.add_argument("--checkpoint", type=Path, default=Path("gomoku_az_15x15_5.pt"))
     parser.add_argument("--board-size", type=int, default=None)
     parser.add_argument("--win-length", type=int, default=None)
     parser.add_argument("--channels", type=int, default=128)
@@ -42,19 +40,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--host", type=str, default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8009)
     return parser.parse_args()
-
-
-@dataclass
-class GameSession:
-    env: GomokuEnv
-    human_player: int = 1
-    history: list[dict[str, object]] = field(default_factory=list)
-    status: str = "Click 'New Game' to start."
-    last_error: str = ""
-
-    @property
-    def ai_player(self) -> int:
-        return -self.human_player
 
 
 class WebGameController:
@@ -70,108 +55,6 @@ class WebGameController:
             device=self.device,
         )
         self.params = count_parameters(self.policy)
-        self.lock = threading.Lock()
-        self.session = GameSession(env=GomokuEnv(self.board_size, self.win_length))
-        self.reset_game(human_first=True)
-
-    def _record_move(self, player: int, action: int) -> None:
-        row, col = action_to_coords(action, self.board_size)
-        self.session.history.append(
-            {
-                "player": "X" if player == 1 else "O",
-                "row": row,
-                "col": col,
-            }
-        )
-
-    def _status_text(self) -> str:
-        env = self.session.env
-        if env.done:
-            if env.winner == 0:
-                return "Game over: draw."
-            if env.winner == self.session.human_player:
-                return "Game over: you win."
-            return "Game over: model wins."
-        if env.current_player == self.session.human_player:
-            return "Your turn."
-        return "Model is thinking..."
-
-    def _maybe_ai_move(self) -> None:
-        env = self.session.env
-        if env.done or env.current_player != self.session.ai_player:
-            self.session.status = self._status_text()
-            return
-        action, _ = choose_ai_action(
-            policy=self.policy,
-            board=env.board,
-            current_player=env.current_player,
-            win_length=self.win_length,
-            device=self.device,
-            agent=self.args.agent,
-            mcts_sims=self.args.mcts_sims,
-            c_puct=self.args.c_puct,
-        )
-        player = env.current_player
-        env.step(action)
-        self._record_move(player, action)
-        self.session.status = self._status_text()
-
-    def reset_game(self, human_first: bool) -> dict[str, object]:
-        with self.lock:
-            self.session = GameSession(
-                env=GomokuEnv(self.board_size, self.win_length),
-                human_player=1 if human_first else -1,
-            )
-            self.session.env.reset()
-            self.session.status = self._status_text()
-            if not human_first:
-                self._maybe_ai_move()
-            return self.serialize_state()
-
-    def apply_human_move(self, row: int, col: int) -> dict[str, object]:
-        with self.lock:
-            env = self.session.env
-            self.session.last_error = ""
-            if env.done:
-                self.session.last_error = "Game is already over."
-                return self.serialize_state()
-            if env.current_player != self.session.human_player:
-                self.session.last_error = "It is not your turn."
-                return self.serialize_state()
-            if not (0 <= row < self.board_size and 0 <= col < self.board_size):
-                self.session.last_error = "Move is out of range."
-                return self.serialize_state()
-            if env.board[row, col] != 0:
-                self.session.last_error = "Cell is already occupied."
-                return self.serialize_state()
-            action = coords_to_action(row, col, self.board_size)
-            player = env.current_player
-            env.step(action)
-            self._record_move(player, action)
-            self.session.status = self._status_text()
-            self._maybe_ai_move()
-            return self.serialize_state()
-
-    def serialize_state(self) -> dict[str, object]:
-        env = self.session.env
-        return {
-            "board_size": self.board_size,
-            "win_length": self.win_length,
-            "board": env.board.astype(int).tolist(),
-            "human_player": self.session.human_player,
-            "ai_player": self.session.ai_player,
-            "current_player": int(env.current_player),
-            "done": bool(env.done),
-            "winner": winner_to_text(int(env.winner)),
-            "status": self.session.status,
-            "history": self.session.history,
-            "history_text": " ".join(
-                f"{idx + 1}:{move['player']}({int(move['row']) + 1},{int(move['col']) + 1})"
-                for idx, move in enumerate(self.session.history)
-            ),
-            "board_text": board_to_string(env.board),
-            "last_error": self.session.last_error,
-        }
 
     def config(self) -> dict[str, object]:
         return {
@@ -183,6 +66,124 @@ class WebGameController:
             "checkpoint": str(self.args.checkpoint),
             "params": self.params,
             "approx_mib": round(parameter_size_mib(self.params), 2),
+        }
+
+    def report_game(self, payload: dict[str, object]) -> dict[str, object]:
+        winner_payload = payload.get("winner")
+        ai_player_payload = payload.get("ai_player")
+        if winner_payload is None or ai_player_payload is None:
+            raise ValueError("winner and ai_player are required")
+        try:
+            winner = int(winner_payload)
+            ai_player = int(ai_player_payload)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("winner and ai_player must be integers in {-1, 0, 1}") from exc
+        if winner not in (-1, 0, 1) or ai_player not in (-1, 1):
+            raise ValueError("winner must be in {-1, 0, 1}; ai_player must be in {-1, 1}")
+
+        # Only persist games where model (AI side) loses.
+        if winner == 0 or winner == ai_player:
+            return {"recorded": False, "reason": "model_not_lost"}
+
+        board_payload = payload.get("board")
+        moves_payload = payload.get("moves")
+        if not isinstance(board_payload, list) or not isinstance(moves_payload, list):
+            raise ValueError("board and moves are required")
+
+        loss_dir = Path(os.environ.get("LOSS_GAMES_DIR", "/app/data/loss_games"))
+        loss_dir.mkdir(parents=True, exist_ok=True)
+        day_file = loss_dir / f"{datetime.now(timezone.utc):%Y-%m-%d}.jsonl"
+        record = {
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            "board_size": self.board_size,
+            "win_length": self.win_length,
+            "checkpoint": str(self.args.checkpoint),
+            "agent": self.args.agent,
+            "mcts_sims": self.args.mcts_sims,
+            "c_puct": self.args.c_puct,
+            "winner": winner,
+            "ai_player": ai_player,
+            "human_player": -ai_player,
+            "board": board_payload,
+            "moves": moves_payload,
+            "source": "web_ui",
+        }
+        with day_file.open("a", encoding="utf-8") as fp:
+            fp.write(json.dumps(record, ensure_ascii=True) + "\n")
+        return {"recorded": True, "path": str(day_file)}
+
+    def suggest_move(
+        self,
+        board_payload: object,
+        current_player_payload: object | None = None,
+        agent_payload: object | None = None,
+        mcts_sims_payload: object | None = None,
+        c_puct_payload: object | None = None,
+    ) -> dict[str, object]:
+        if not isinstance(board_payload, list) or len(board_payload) != self.board_size:
+            raise ValueError(f"board must be a {self.board_size}x{self.board_size} nested list")
+        if any(not isinstance(row, list) or len(row) != self.board_size for row in board_payload):
+            raise ValueError(f"board must be a {self.board_size}x{self.board_size} nested list")
+
+        try:
+            flat_values = [int(cell) for row in board_payload for cell in row]
+        except (TypeError, ValueError) as exc:
+            raise ValueError("board cells must be integers in {-1, 0, 1}") from exc
+        if any(cell not in (-1, 0, 1) for cell in flat_values):
+            raise ValueError("board cells must be integers in {-1, 0, 1}")
+
+        board = np.asarray(board_payload, dtype=np.int8)
+        if board.shape != (self.board_size, self.board_size):
+            raise ValueError(f"board must be a {self.board_size}x{self.board_size} nested list")
+
+        if not (board == 0).any():
+            raise ValueError("board has no legal moves left")
+
+        if current_player_payload is None:
+            x_count = int((board == 1).sum())
+            o_count = int((board == -1).sum())
+            if x_count == o_count:
+                current_player = 1
+            elif x_count == o_count + 1:
+                current_player = -1
+            else:
+                raise ValueError("cannot infer current_player from board; please provide 1 or -1 explicitly")
+        else:
+            try:
+                current_player = int(current_player_payload)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("current_player must be 1 (black/X) or -1 (white/O)") from exc
+            if current_player not in (1, -1):
+                raise ValueError("current_player must be 1 (black/X) or -1 (white/O)")
+
+        agent = str(agent_payload) if agent_payload is not None else self.args.agent
+        if agent not in ("policy", "mcts"):
+            raise ValueError("agent must be 'policy' or 'mcts'")
+
+        try:
+            mcts_sims = int(mcts_sims_payload) if mcts_sims_payload is not None else int(self.args.mcts_sims)
+            c_puct = float(c_puct_payload) if c_puct_payload is not None else float(self.args.c_puct)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("mcts_sims must be int and c_puct must be float") from exc
+
+        action, _ = choose_ai_action(
+            policy=self.policy,
+            board=board,
+            current_player=current_player,
+            win_length=self.win_length,
+            device=self.device,
+            agent=agent,
+            mcts_sims=mcts_sims,
+            c_puct=c_puct,
+        )
+        row, col = action_to_coords(action, self.board_size)
+        return {
+            "row": int(row),
+            "col": int(col),
+            "action": int(action),
+            "player": "X" if current_player == 1 else "O",
+            "player_value": int(current_player),
+            "agent": agent,
         }
 
 
@@ -216,22 +217,32 @@ class WebHandler(BaseHTTPRequestHandler):
         if self.path == "/api/config":
             self._send_json(self.controller.config())
             return
-        if self.path == "/api/state":
-            self._send_json(self.controller.serialize_state())
-            return
         self._send_json({"error": "Not found"}, status=HTTPStatus.NOT_FOUND)
 
     def do_POST(self) -> None:  # noqa: N802
-        if self.path == "/api/new_game":
+        if self.path == "/api/report_game":
             payload = self._read_json()
-            human_first = bool(payload.get("human_first", True))
-            self._send_json(self.controller.reset_game(human_first=human_first))
+            try:
+                result = self.controller.report_game(payload)
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                return
+            self._send_json(result)
             return
-        if self.path == "/api/move":
+        if self.path == "/api/suggest_move":
             payload = self._read_json()
-            row = int(payload.get("row", -1))
-            col = int(payload.get("col", -1))
-            self._send_json(self.controller.apply_human_move(row=row, col=col))
+            try:
+                result = self.controller.suggest_move(
+                    board_payload=payload.get("board"),
+                    current_player_payload=payload.get("current_player"),
+                    agent_payload=payload.get("agent"),
+                    mcts_sims_payload=payload.get("mcts_sims"),
+                    c_puct_payload=payload.get("c_puct"),
+                )
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                return
+            self._send_json(result)
             return
         self._send_json({"error": "Not found"}, status=HTTPStatus.NOT_FOUND)
 
