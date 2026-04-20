@@ -4,7 +4,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: gomoku
+    container_name: alpha-zero-gomoku
     environment:
       PORT: ${PORT:-8009}
       DEVICE: ${DEVICE:-auto}
