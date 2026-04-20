@@ -7,9 +7,9 @@ services:
     container_name: alpha-zero-gomoku
     environment:
       PORT: ${PORT:-8009}
-      DEVICE: ${DEVICE:-auto}
+      DEVICE: ${DEVICE:-cuda}
       AGENT: ${AGENT:-mcts}
-      MCTS_SIMS: ${MCTS_SIMS:-128}
+      MCTS_SIMS: ${MCTS_SIMS:-32}
       C_PUCT: ${C_PUCT:-1.5}
       CHECKPOINT: ${CHECKPOINT:-/app/gomoku_az_15x15_5.pt}
       LOSS_GAMES_DIR: ${LOSS_GAMES_DIR:-/app/data/loss_games}
