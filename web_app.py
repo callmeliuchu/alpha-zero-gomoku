@@ -24,6 +24,7 @@ from gomoku_alphazero import (
 
 
 INDEX_HTML_PATH = Path(__file__).with_name("web").joinpath("index.html")
+SKILL_MD_PATH = Path(__file__).with_name("skill.md")
 
 
 def parse_args() -> argparse.Namespace:
@@ -206,6 +207,13 @@ class WebHandler(BaseHTTPRequestHandler):
             return {}
         return json.loads(raw.decode("utf-8"))
 
+    def _resolve_base_url(self) -> str:
+        host = self.headers.get("X-Forwarded-Host") or self.headers.get("Host")
+        if not host:
+            host = f"{self.controller.args.host}:{self.controller.args.port}"
+        proto = self.headers.get("X-Forwarded-Proto", "http")
+        return f"{proto}://{host}"
+
     def do_GET(self) -> None:  # noqa: N802
         if self.path in ("/", "/index.html"):
             self.send_response(HTTPStatus.OK)
@@ -213,6 +221,16 @@ class WebHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(self.index_html)))
             self.end_headers()
             self.wfile.write(self.index_html)
+            return
+        if self.path == "/skill.md":
+            skill_md = SKILL_MD_PATH.read_text(encoding="utf-8")
+            rendered = skill_md.replace("{{BASE_URL}}", self._resolve_base_url())
+            body = rendered.encode("utf-8")
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/markdown; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
             return
         if self.path == "/api/config":
             self._send_json(self.controller.config())
