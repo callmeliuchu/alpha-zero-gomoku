@@ -17,8 +17,18 @@ from torch import nn
 
 
 def choose_device(name: str) -> torch.device:
-    if name != "auto":
-        return torch.device(name)
+    if name == "cuda":
+        if torch.cuda.is_available():
+            return torch.device("cuda")
+        print("warning: requested device=cuda but CUDA is unavailable; falling back to cpu")
+        return torch.device("cpu")
+    if name == "mps":
+        if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+            return torch.device("mps")
+        print("warning: requested device=mps but MPS is unavailable; falling back to cpu")
+        return torch.device("cpu")
+    if name == "cpu":
+        return torch.device("cpu")
     if torch.cuda.is_available():
         return torch.device("cuda")
     if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
