@@ -1,6 +1,6 @@
 .PHONY: build up run down stop restart logs ps shell test clean help
 
-IMAGE_NAME ?= gomoku
+IMAGE_NAME ?= alpha-zero-gomoku
 IMAGE_TAG ?= latest
 PORT ?= 8009
 COMPOSE_FILE ?= docker-compose.yml

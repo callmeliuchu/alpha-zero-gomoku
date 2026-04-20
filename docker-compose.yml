@@ -1,6 +1,6 @@
 services:
   gomoku:
-    image: ${IMAGE_NAME:-gomoku}:${IMAGE_TAG:-latest}
+    image: ${IMAGE_NAME:-alpha-zero-gomoku}:${IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: Dockerfile
@@ -16,6 +16,7 @@ services:
     ports:
       - "${PORT:-8009}:8009"
     volumes:
+      - ./gomoku_az_15x15_5.pt:/app/models/gomoku_az_15x15_5.pt:ro
       - ./models:/app/models:ro
       - ./docker-data:/app/data
     restart: unless-stopped
