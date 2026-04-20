@@ -1,0 +1,20 @@
+services:
+  gomoku:
+    image: ${IMAGE_NAME:-gomoku}:${IMAGE_TAG:-latest}
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: gomoku
+    environment:
+      PORT: ${PORT:-8009}
+      DEVICE: ${DEVICE:-auto}
+      AGENT: ${AGENT:-mcts}
+      MCTS_SIMS: ${MCTS_SIMS:-128}
+      C_PUCT: ${C_PUCT:-1.5}
+      CHECKPOINT: ${CHECKPOINT:-/app/models/gomoku_az_9x9_5.pt}
+    ports:
+      - "${PORT:-8009}:8009"
+    volumes:
+      - ./models:/app/models:ro
+      - ./docker-data:/app/data
+    restart: unless-stopped
