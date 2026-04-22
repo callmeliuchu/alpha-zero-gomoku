@@ -217,7 +217,7 @@
     async function reportLossGameIfNeeded() {
       if (!state || !state.done || gameReported) return;
       if (state.winner === 0 || state.winner === state.ai_player) return;
-      await postJSON("/api/report_game", {
+      await postJSON("./api/report_game", {
         winner: state.winner,
         ai_player: state.ai_player,
         board: state.board,
@@ -334,7 +334,7 @@
     }
 
     async function requestSuggestion(board, currentPlayer) {
-      return await postJSON("/api/suggest_move", {
+      return await postJSON("./api/suggest_move", {
         board,
         current_player: currentPlayer,
         agent: config.agent,
