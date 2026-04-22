@@ -456,7 +456,7 @@
     }
 
     async function init() {
-      config = await getJSON("/api/config");
+      config = await getJSON("./api/config");
       metaEl.textContent = `${config.board_size}x${config.board_size} connect-${config.win_length} | ${config.agent} | ${config.device} | ${config.params} params`;
       initStatelessState();
     }
