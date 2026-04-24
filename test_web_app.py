@@ -12,6 +12,10 @@ class TicketAndEngineTest(unittest.TestCase):
         ticket = extract_ticket({}, {}, "/api/access?ticket=query-ticket")
         self.assertEqual(ticket, "query-ticket")
 
+    def test_extract_ticket_can_be_optional(self) -> None:
+        ticket = extract_ticket({}, {}, "/api/access", required=False)
+        self.assertEqual(ticket, "")
+
     def test_basic_skill_uses_rule_based_engine(self) -> None:
         action, engine = choose_action_for_skill_level(
             advanced_agent="mcts",

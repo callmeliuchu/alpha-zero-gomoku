@@ -24,7 +24,7 @@ def choose_action_for_skill_level(
     return choose_advanced(), advanced_agent
 
 
-def extract_ticket(payload: dict[str, object], headers, request_path: str) -> str:
+def extract_ticket(payload: dict[str, object], headers, request_path: str, *, required: bool = True) -> str:
     ticket = payload.get("ticket")
     if isinstance(ticket, str) and ticket.strip():
         return ticket.strip()
@@ -37,4 +37,6 @@ def extract_ticket(payload: dict[str, object], headers, request_path: str) -> st
     if query_ticket:
         return query_ticket[0].strip()
 
+    if not required:
+        return ""
     raise ValueError("ticket is required")

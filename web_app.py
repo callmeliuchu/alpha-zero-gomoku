@@ -88,7 +88,12 @@ class WebGameController:
 
     def resolve_access(self, ticket: str) -> dict[str, object]:
         if not ticket.strip():
-            raise ValueError("ticket is required")
+            return {
+                "skillLevel": "advanced",
+                "subjectType": "direct",
+                "subjectId": "direct-player",
+                "displayName": "本地玩家",
+            }
         if not self.gateway_verify_url:
             raise ValueError("GATEWAY_VERIFY_URL is not configured")
         if not self.service_verify_secret:
@@ -320,7 +325,7 @@ class WebHandler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/access":
             try:
-                ticket = extract_ticket({}, self.headers, self.path)
+                ticket = extract_ticket({}, self.headers, self.path, required=False)
                 result = self.controller.describe_access(ticket)
             except ValueError as exc:
                 self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
@@ -343,7 +348,7 @@ class WebHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/suggest_move":
             payload = self._read_json()
             try:
-                ticket = extract_ticket(payload, self.headers, self.path)
+                ticket = extract_ticket(payload, self.headers, self.path, required=False)
                 result = self.controller.suggest_move(
                     board_payload=payload.get("board"),
                     ticket=ticket,

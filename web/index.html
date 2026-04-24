@@ -336,11 +336,11 @@
     }
 
     async function requestSuggestion(board, currentPlayer) {
-      return await postJSON("./api/suggest_move", {
-        ticket: pageTicket,
-        board,
-        current_player: currentPlayer,
-      });
+      const payload = { board, current_player: currentPlayer };
+      if (pageTicket) {
+        payload.ticket = pageTicket;
+      }
+      return await postJSON("./api/suggest_move", payload);
     }
 
     async function playMove(row, col) {
@@ -459,10 +459,9 @@
 
     async function init() {
       config = await getJSON("./api/config");
-      if (!pageTicket) {
-        throw new Error("缺少 ticket，请从 Agent Games World 网关入口进入。");
-      }
-      access = await getJSON(`./api/access?ticket=${encodeURIComponent(pageTicket)}`);
+      access = pageTicket
+        ? await getJSON(`./api/access?ticket=${encodeURIComponent(pageTicket)}`)
+        : await getJSON("./api/access");
       metaEl.textContent = `${config.board_size}x${config.board_size} 连 ${config.win_length} | ${access.skill_level} | ${access.engine} | ${access.display_name || access.subject_id || "未知用户"}`;
       initStatelessState();
     }
