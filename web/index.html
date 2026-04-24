@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Pure AlphaZero Gomoku</title>
+  <title>Gomoku Gateway Arena</title>
   <style>
     :root {
       --bg: #f4efe5;
@@ -144,8 +144,8 @@
 </head>
 <body>
   <div class="page">
-    <h1>Pure AlphaZero Gomoku</h1>
-    <div class="sub">前端维护棋盘状态，后端只做无状态下一步推荐。</div>
+    <h1>Gomoku Gateway Arena</h1>
+    <div class="sub">前端维护棋盘状态，后端基于网关 ticket 决定使用普通智能还是高级智能。</div>
 
     <div class="controls">
       <label>
@@ -155,7 +155,7 @@
           <option value="false">否（模型执 X）</option>
         </select>
       </label>
-      <button class="primary" id="newGameBtn">New Game</button>
+      <button class="primary" id="newGameBtn">新开一局</button>
       <div class="hint" id="meta"></div>
     </div>
 
@@ -165,19 +165,19 @@
       </div>
       <div class="side">
         <div class="info-block">
-          <div class="label">Status</div>
-          <div class="status" id="status">Loading...</div>
+          <div class="label">状态</div>
+          <div class="status" id="status">加载中...</div>
         </div>
         <div class="info-block">
-          <div class="label">Moves</div>
+          <div class="label">走子记录</div>
           <pre id="moves"></pre>
         </div>
         <div class="info-block">
-          <div class="label">Board Text</div>
+          <div class="label">棋盘文本</div>
           <pre id="boardText"></pre>
         </div>
         <div class="info-block">
-          <div class="label">Error</div>
+          <div class="label">错误</div>
           <pre id="errorText"></pre>
         </div>
       </div>
@@ -193,14 +193,16 @@
     const metaEl = document.getElementById("meta");
     const firstMoveEl = document.getElementById("firstMove");
     const newGameBtn = document.getElementById("newGameBtn");
+    const pageTicket = new URLSearchParams(window.location.search).get("ticket") || "";
 
     let config = null;
+    let access = null;
     let state = null;
     let gameReported = false;
 
     async function getJSON(url) {
       const res = await fetch(url);
-      if (!res.ok) throw new Error(`Request failed: ${res.status}`);
+      if (!res.ok) throw new Error(`请求失败：${res.status}`);
       return await res.json();
     }
 
@@ -210,7 +212,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      if (!res.ok) throw new Error(`Request failed: ${res.status}`);
+      if (!res.ok) throw new Error(`请求失败：${res.status}`);
       return await res.json();
     }
 
@@ -275,16 +277,16 @@
         state.done = true;
         state.winner = player;
         if (player === state.human_player) {
-          state.status = "Game over: you win.";
+          state.status = "对局结束：你赢了。";
         } else {
-          state.status = "Game over: model wins.";
+          state.status = "对局结束：AI 获胜。";
         }
         return;
       }
       if (state.board.every((r) => r.every((v) => v !== 0))) {
         state.done = true;
         state.winner = 0;
-        state.status = "Game over: draw.";
+        state.status = "对局结束：平局。";
       }
     }
 
@@ -299,7 +301,7 @@
     function syncDerivedState() {
       state.board_text = boardToText(state.board);
       if (!state.done) {
-        state.status = state.current_player === state.human_player ? "Your turn." : "Model is thinking...";
+        state.status = state.current_player === state.human_player ? "轮到你落子。" : "AI 正在思考...";
       }
     }
 
@@ -327,7 +329,7 @@
     function renderState() {
       if (!state) return;
       statusEl.textContent = state.status;
-      movesEl.textContent = state.history_text || "(empty)";
+      movesEl.textContent = state.history_text || "（空）";
       boardTextEl.textContent = state.board_text || "";
       errorTextEl.textContent = state.last_error || "";
       renderBoard();
@@ -335,9 +337,9 @@
 
     async function requestSuggestion(board, currentPlayer) {
       return await postJSON("./api/suggest_move", {
+        ticket: pageTicket,
         board,
         current_player: currentPlayer,
-        agent: config.agent,
       });
     }
 
@@ -384,13 +386,13 @@
         syncDerivedState();
       } catch (err) {
         state.last_error = String(err);
-        state.status = "Failed to get AI move.";
+        state.status = "获取 AI 落子失败。";
       }
       renderState();
       try {
         await reportLossGameIfNeeded();
       } catch (err) {
-        state.last_error = `Failed to report game: ${String(err)}`;
+        state.last_error = `上报对局失败：${String(err)}`;
         renderState();
       }
     }
@@ -406,7 +408,7 @@
         current_player: 1,
         done: false,
         winner: null,
-        status: "Your turn.",
+        status: "轮到你落子。",
         history: [],
         history_text: "",
         board_text: "",
@@ -428,7 +430,7 @@
           syncDerivedState();
         } catch (err) {
           state.last_error = String(err);
-          state.status = "Failed to get opening move.";
+          state.status = "获取首步失败。";
         }
         renderState();
       }
@@ -444,7 +446,7 @@
         current_player: 1,
         done: false,
         winner: null,
-        status: "Your turn.",
+        status: "轮到你落子。",
         history: [],
         history_text: "",
         board_text: "",
@@ -457,13 +459,17 @@
 
     async function init() {
       config = await getJSON("./api/config");
-      metaEl.textContent = `${config.board_size}x${config.board_size} connect-${config.win_length} | ${config.agent} | ${config.device} | ${config.params} params`;
+      if (!pageTicket) {
+        throw new Error("缺少 ticket，请从 Agent Games World 网关入口进入。");
+      }
+      access = await getJSON(`./api/access?ticket=${encodeURIComponent(pageTicket)}`);
+      metaEl.textContent = `${config.board_size}x${config.board_size} 连 ${config.win_length} | ${access.skill_level} | ${access.engine} | ${access.display_name || access.subject_id || "未知用户"}`;
       initStatelessState();
     }
 
     newGameBtn.addEventListener("click", newGame);
     init().catch((err) => {
-      statusEl.textContent = "Failed to load.";
+      statusEl.textContent = "加载失败。";
       errorTextEl.textContent = String(err);
     });
   </script>

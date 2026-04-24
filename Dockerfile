@@ -20,6 +20,8 @@ RUN pip install -r /app/requirements.txt
 
 COPY gomoku_alphazero.py /app/gomoku_alphazero.py
 COPY web_app.py /app/web_app.py
+COPY skill.md /app/skill.md
+COPY skill2.md /app/skill2.md
 COPY web /app/web
 COPY run_web_9x9_5.sh /app/run_web_9x9_5.sh
 

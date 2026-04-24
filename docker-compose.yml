@@ -13,9 +13,9 @@ services:
       C_PUCT: ${C_PUCT:-1.5}
       CHECKPOINT: ${CHECKPOINT:-/app/gomoku_az_15x15_5.pt}
       LOSS_GAMES_DIR: ${LOSS_GAMES_DIR:-/app/data/loss_games}
-      NVIDIA_VISIBLE_DEVICES: ${NVIDIA_VISIBLE_DEVICES:-all}
-      NVIDIA_DRIVER_CAPABILITIES: ${NVIDIA_DRIVER_CAPABILITIES:-compute,utility}
-    gpus: ${GPUS:-all}
+      SERVICE_SLUG: ${SERVICE_SLUG:-arena-gomoku}
+      GATEWAY_VERIFY_URL: ${GATEWAY_VERIFY_URL:-}
+      SERVICE_VERIFY_SECRET: ${SERVICE_VERIFY_SECRET:-}
     ports:
       - "${PORT:-8009}:8009"
     volumes:

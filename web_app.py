@@ -6,6 +6,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlparse
+from urllib.request import Request, urlopen
 from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,9 +16,11 @@ from pathlib import Path
 
 import numpy as np
 
+from access_utils import choose_action_for_skill_level, engine_for_skill_level, extract_ticket
 from gomoku_alphazero import (
     action_to_coords,
     choose_ai_action,
+    choose_heuristic_action,
     choose_device,
     count_parameters,
     parameter_size_mib,
@@ -25,6 +30,9 @@ from gomoku_alphazero import (
 
 INDEX_HTML_PATH = Path(__file__).with_name("web").joinpath("index.html")
 SKILL_MD_PATH = Path(__file__).with_name("skill.md")
+SKILL2_MD_PATH = Path(__file__).with_name("skill2.md")
+
+SKILL_LEVEL_TO_ENGINE = {"basic": "rule_based", "advanced": "neural"}
 
 
 def parse_args() -> argparse.Namespace:
@@ -47,6 +55,9 @@ class WebGameController:
     def __init__(self, args: argparse.Namespace):
         self.args = args
         self.device = choose_device(args.device)
+        self.service_slug = os.environ.get("SERVICE_SLUG", "arena-gomoku").strip() or "arena-gomoku"
+        self.gateway_verify_url = os.environ.get("GATEWAY_VERIFY_URL", "").strip()
+        self.service_verify_secret = os.environ.get("SERVICE_VERIFY_SECRET", "").strip()
         self.policy, self.board_size, self.win_length = resolve_game_config(
             checkpoint_path=args.checkpoint,
             arg_board_size=args.board_size,
@@ -67,6 +78,57 @@ class WebGameController:
             "checkpoint": str(self.args.checkpoint),
             "params": self.params,
             "approx_mib": round(parameter_size_mib(self.params), 2),
+            "service_slug": self.service_slug,
+            "gateway_verify_enabled": bool(self.gateway_verify_url and self.service_verify_secret),
+            "engines": {
+                "basic": "rule_based",
+                "advanced": self.args.agent,
+            },
+        }
+
+    def resolve_access(self, ticket: str) -> dict[str, object]:
+        if not ticket.strip():
+            raise ValueError("ticket is required")
+        if not self.gateway_verify_url:
+            raise ValueError("GATEWAY_VERIFY_URL is not configured")
+        if not self.service_verify_secret:
+            raise ValueError("SERVICE_VERIFY_SECRET is not configured")
+
+        body = json.dumps({"ticket": ticket}).encode("utf-8")
+        request = Request(
+            self.gateway_verify_url,
+            data=body,
+            headers={
+                "Content-Type": "application/json",
+                "x-service-secret": self.service_verify_secret,
+            },
+            method="POST",
+        )
+        try:
+            with urlopen(request, timeout=8) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+        except HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="ignore")
+            raise ValueError(f"ticket verification failed: {detail or exc.reason}") from exc
+        except URLError as exc:
+            raise ValueError(f"gateway verify unavailable: {exc.reason}") from exc
+
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(data, dict):
+            raise ValueError("gateway verify returned invalid payload")
+        skill_level = str(data.get("skillLevel") or "advanced")
+        if skill_level not in SKILL_LEVEL_TO_ENGINE:
+            raise ValueError("unsupported skill level in ticket")
+        return data
+
+    def describe_access(self, ticket: str) -> dict[str, object]:
+        access = self.resolve_access(ticket)
+        return {
+            "skill_level": access.get("skillLevel", "advanced"),
+            "engine": engine_for_skill_level(str(access.get("skillLevel") or "advanced"), self.args.agent),
+            "subject_type": access.get("subjectType", "unknown"),
+            "subject_id": access.get("subjectId"),
+            "display_name": access.get("displayName"),
         }
 
     def report_game(self, payload: dict[str, object]) -> dict[str, object]:
@@ -116,11 +178,13 @@ class WebGameController:
     def suggest_move(
         self,
         board_payload: object,
+        ticket: str,
         current_player_payload: object | None = None,
-        agent_payload: object | None = None,
         mcts_sims_payload: object | None = None,
         c_puct_payload: object | None = None,
     ) -> dict[str, object]:
+        access = self.resolve_access(ticket)
+        skill_level = str(access.get("skillLevel") or "advanced")
         if not isinstance(board_payload, list) or len(board_payload) != self.board_size:
             raise ValueError(f"board must be a {self.board_size}x{self.board_size} nested list")
         if any(not isinstance(row, list) or len(row) != self.board_size for row in board_payload):
@@ -157,25 +221,30 @@ class WebGameController:
             if current_player not in (1, -1):
                 raise ValueError("current_player must be 1 (black/X) or -1 (white/O)")
 
-        agent = str(agent_payload) if agent_payload is not None else self.args.agent
-        if agent not in ("policy", "mcts"):
-            raise ValueError("agent must be 'policy' or 'mcts'")
-
         try:
             mcts_sims = int(mcts_sims_payload) if mcts_sims_payload is not None else int(self.args.mcts_sims)
             c_puct = float(c_puct_payload) if c_puct_payload is not None else float(self.args.c_puct)
         except (TypeError, ValueError) as exc:
             raise ValueError("mcts_sims must be int and c_puct must be float") from exc
 
-        action, _ = choose_ai_action(
-            policy=self.policy,
-            board=board,
-            current_player=current_player,
-            win_length=self.win_length,
-            device=self.device,
-            agent=agent,
-            mcts_sims=mcts_sims,
-            c_puct=c_puct,
+        action, engine = choose_action_for_skill_level(
+            advanced_agent=self.args.agent,
+            skill_level=skill_level,
+            choose_basic=lambda: choose_heuristic_action(
+                board=board,
+                current_player=current_player,
+                win_length=self.win_length,
+            ),
+            choose_advanced=lambda: choose_ai_action(
+                policy=self.policy,
+                board=board,
+                current_player=current_player,
+                win_length=self.win_length,
+                device=self.device,
+                agent=self.args.agent,
+                mcts_sims=mcts_sims,
+                c_puct=c_puct,
+            )[0],
         )
         row, col = action_to_coords(action, self.board_size)
         return {
@@ -184,9 +253,12 @@ class WebGameController:
             "action": int(action),
             "player": "X" if current_player == 1 else "O",
             "player_value": int(current_player),
-            "agent": agent,
+            "engine": engine,
+            "skill_level": skill_level,
+            "subject_type": access.get("subjectType", "unknown"),
+            "subject_id": access.get("subjectId"),
+            "display_name": access.get("displayName"),
         }
-
 
 class WebHandler(BaseHTTPRequestHandler):
     controller: WebGameController
@@ -215,14 +287,15 @@ class WebHandler(BaseHTTPRequestHandler):
         return f"{proto}://{host}"
 
     def do_GET(self) -> None:  # noqa: N802
-        if self.path in ("/", "/index.html"):
+        parsed = urlparse(self.path)
+        if parsed.path in ("/", "/index.html", "/enter"):
             self.send_response(HTTPStatus.OK)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(self.index_html)))
             self.end_headers()
             self.wfile.write(self.index_html)
             return
-        if self.path == "/skill.md":
+        if parsed.path == "/skill.md":
             skill_md = SKILL_MD_PATH.read_text(encoding="utf-8")
             rendered = skill_md.replace("{{BASE_URL}}", self._resolve_base_url())
             body = rendered.encode("utf-8")
@@ -232,13 +305,33 @@ class WebHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        if self.path == "/api/config":
+        if parsed.path == "/skill2.md":
+            skill_md = SKILL2_MD_PATH.read_text(encoding="utf-8")
+            rendered = skill_md.replace("{{BASE_URL}}", self._resolve_base_url())
+            body = rendered.encode("utf-8")
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/markdown; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if parsed.path == "/api/config":
             self._send_json(self.controller.config())
+            return
+        if parsed.path == "/api/access":
+            try:
+                ticket = extract_ticket({}, self.headers, self.path)
+                result = self.controller.describe_access(ticket)
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                return
+            self._send_json(result)
             return
         self._send_json({"error": "Not found"}, status=HTTPStatus.NOT_FOUND)
 
     def do_POST(self) -> None:  # noqa: N802
-        if self.path == "/api/report_game":
+        parsed = urlparse(self.path)
+        if parsed.path == "/api/report_game":
             payload = self._read_json()
             try:
                 result = self.controller.report_game(payload)
@@ -247,18 +340,20 @@ class WebHandler(BaseHTTPRequestHandler):
                 return
             self._send_json(result)
             return
-        if self.path == "/api/suggest_move":
+        if parsed.path == "/api/suggest_move":
             payload = self._read_json()
             try:
+                ticket = extract_ticket(payload, self.headers, self.path)
                 result = self.controller.suggest_move(
                     board_payload=payload.get("board"),
+                    ticket=ticket,
                     current_player_payload=payload.get("current_player"),
-                    agent_payload=payload.get("agent"),
                     mcts_sims_payload=payload.get("mcts_sims"),
                     c_puct_payload=payload.get("c_puct"),
                 )
             except ValueError as exc:
-                self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                status = HTTPStatus.UNAUTHORIZED if "ticket" in str(exc).lower() or "gateway verify" in str(exc).lower() else HTTPStatus.BAD_REQUEST
+                self._send_json({"error": str(exc)}, status=status)
                 return
             self._send_json(result)
             return
