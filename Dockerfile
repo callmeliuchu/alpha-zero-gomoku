@@ -12,6 +12,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     MCTS_SIMS=32 \
     C_PUCT=1.5 \
     CHECKPOINT=/app/gomoku_az_15x15_5.pt \
+    STRONG_CHECKPOINT=/app/models/gomoku_az_15x15_5_from_9x9_edge_phase3_last.pt \
     LOSS_GAMES_DIR=/app/data/loss_games
 
 
@@ -24,8 +25,9 @@ COPY web_app.py /app/web_app.py
 COPY skill.md /app/skill.md
 COPY skill2.md /app/skill2.md
 COPY web /app/web
+COPY models /app/models
 COPY run_web_9x9_5.sh /app/run_web_9x9_5.sh
 
 EXPOSE 8009
 
-CMD ["sh", "-c", "python /app/web_app.py --checkpoint \"$CHECKPOINT\" --host 0.0.0.0 --port \"$PORT\" --device \"$DEVICE\" --agent \"$AGENT\" --mcts-sims \"$MCTS_SIMS\" --c-puct \"$C_PUCT\""]
+CMD ["sh", "-c", "python /app/web_app.py --checkpoint \"$CHECKPOINT\" --strong-checkpoint \"$STRONG_CHECKPOINT\" --host 0.0.0.0 --port \"$PORT\" --device \"$DEVICE\" --agent \"$AGENT\" --mcts-sims \"$MCTS_SIMS\" --c-puct \"$C_PUCT\""]

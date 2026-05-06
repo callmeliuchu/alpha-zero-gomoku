@@ -145,9 +145,13 @@
 <body>
   <div class="page">
     <h1>Gomoku Gateway Arena</h1>
-    <div class="sub">前端维护棋盘状态，后端基于网关 ticket 决定使用普通智能还是高级智能。</div>
+    <div class="sub">前端维护棋盘状态，你可以在规则脚本、中等模型、强模型之间切换对手。</div>
 
     <div class="controls">
+      <label>
+        对手智能：
+        <select id="engineChoice"></select>
+      </label>
       <label>
         你先手：
         <select id="firstMove">
@@ -191,6 +195,7 @@
     const boardTextEl = document.getElementById("boardText");
     const errorTextEl = document.getElementById("errorText");
     const metaEl = document.getElementById("meta");
+    const engineChoiceEl = document.getElementById("engineChoice");
     const firstMoveEl = document.getElementById("firstMove");
     const newGameBtn = document.getElementById("newGameBtn");
     const pageTicket = new URLSearchParams(window.location.search).get("ticket") || "";
@@ -199,6 +204,7 @@
     let access = null;
     let state = null;
     let gameReported = false;
+    let engineOptionsByKey = {};
 
     async function getJSON(url) {
       const res = await fetch(url);
@@ -336,7 +342,7 @@
     }
 
     async function requestSuggestion(board, currentPlayer) {
-      const payload = { board, current_player: currentPlayer };
+      const payload = { board, current_player: currentPlayer, engine_key: engineChoiceEl.value };
       if (pageTicket) {
         payload.ticket = pageTicket;
       }
@@ -462,11 +468,12 @@
       access = pageTicket
         ? await getJSON(`./api/access?ticket=${encodeURIComponent(pageTicket)}`)
         : await getJSON("./api/access");
-      metaEl.textContent = `${config.board_size}x${config.board_size} 连 ${config.win_length} | ${access.skill_level} | ${access.engine} | ${access.display_name || access.subject_id || "未知用户"}`;
+      populateEngineChoices();
       initStatelessState();
     }
 
     newGameBtn.addEventListener("click", newGame);
+    engineChoiceEl.addEventListener("change", updateMeta);
     init().catch((err) => {
       statusEl.textContent = "加载失败。";
       errorTextEl.textContent = String(err);
@@ -474,3 +481,30 @@
   </script>
 </body>
 </html>
+    function currentEngineLabel() {
+      const selected = engineOptionsByKey[engineChoiceEl.value];
+      return selected ? selected.label : "未知智能";
+    }
+
+    function updateMeta() {
+      if (!config || !access) return;
+      metaEl.textContent = `${config.board_size}x${config.board_size} 连 ${config.win_length} | 当前对手：${currentEngineLabel()} | ${access.display_name || access.subject_id || "未知用户"}`;
+    }
+
+    function populateEngineChoices() {
+      engineOptionsByKey = Object.fromEntries(config.engine_options.map((option) => [option.key, option]));
+      const allowed = new Set(access.allowed_engine_keys || []);
+      engineChoiceEl.innerHTML = "";
+      for (const option of config.engine_options) {
+        if (!allowed.has(option.key)) continue;
+        const element = document.createElement("option");
+        element.value = option.key;
+        element.textContent = option.label;
+        engineChoiceEl.appendChild(element);
+      }
+      engineChoiceEl.value = allowed.has(access.default_engine_key)
+        ? access.default_engine_key
+        : (engineChoiceEl.options[0]?.value || config.default_engine_key);
+      engineChoiceEl.disabled = engineChoiceEl.options.length <= 1;
+      updateMeta();
+    }

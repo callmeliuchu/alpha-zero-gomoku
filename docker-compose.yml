@@ -12,6 +12,7 @@ services:
       MCTS_SIMS: ${MCTS_SIMS:-32}
       C_PUCT: ${C_PUCT:-1.5}
       CHECKPOINT: ${CHECKPOINT:-/app/gomoku_az_15x15_5.pt}
+      STRONG_CHECKPOINT: ${STRONG_CHECKPOINT:-/app/models/gomoku_az_15x15_5_from_9x9_edge_phase3_last.pt}
       LOSS_GAMES_DIR: ${LOSS_GAMES_DIR:-/app/data/loss_games}
       SERVICE_SLUG: ${SERVICE_SLUG:-arena-gomoku}
       GATEWAY_VERIFY_URL: ${GATEWAY_VERIFY_URL:-}

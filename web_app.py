@@ -16,7 +16,14 @@ from pathlib import Path
 
 import numpy as np
 
-from access_utils import choose_action_for_skill_level, engine_for_skill_level, extract_ticket
+from access_utils import (
+    ENGINE_OPTIONS,
+    allowed_engine_keys_for_skill_level,
+    default_engine_key_for_skill_level,
+    engine_for_skill_level,
+    extract_ticket,
+    resolve_engine_choice,
+)
 from gomoku_alphazero import (
     action_to_coords,
     choose_ai_action,
@@ -31,6 +38,7 @@ from gomoku_alphazero import (
 INDEX_HTML_PATH = Path(__file__).with_name("web").joinpath("index.html")
 SKILL_MD_PATH = Path(__file__).with_name("skill.md")
 SKILL2_MD_PATH = Path(__file__).with_name("skill2.md")
+DEFAULT_STRONG_CHECKPOINT = Path("models/gomoku_az_15x15_5_from_9x9_edge_phase3_last.pt")
 
 SKILL_LEVEL_TO_ENGINE = {"basic": "rule_based", "advanced": "neural"}
 
@@ -38,6 +46,7 @@ SKILL_LEVEL_TO_ENGINE = {"basic": "rule_based", "advanced": "neural"}
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Play Gomoku against a pure AlphaZero model in the browser")
     parser.add_argument("--checkpoint", type=Path, default=Path("gomoku_az_15x15_5.pt"))
+    parser.add_argument("--strong-checkpoint", type=Path, default=DEFAULT_STRONG_CHECKPOINT)
     parser.add_argument("--board-size", type=int, default=None)
     parser.add_argument("--win-length", type=int, default=None)
     parser.add_argument("--channels", type=int, default=128)
@@ -58,7 +67,7 @@ class WebGameController:
         self.service_slug = os.environ.get("SERVICE_SLUG", "arena-gomoku").strip() or "arena-gomoku"
         self.gateway_verify_url = os.environ.get("GATEWAY_VERIFY_URL", "").strip()
         self.service_verify_secret = os.environ.get("SERVICE_VERIFY_SECRET", "").strip()
-        self.policy, self.board_size, self.win_length = resolve_game_config(
+        self.medium_policy, self.board_size, self.win_length = resolve_game_config(
             checkpoint_path=args.checkpoint,
             arg_board_size=args.board_size,
             arg_win_length=args.win_length,
@@ -66,7 +75,18 @@ class WebGameController:
             arg_conv_layers=args.conv_layers,
             device=self.device,
         )
-        self.params = count_parameters(self.policy)
+        self.strong_policy, strong_board_size, strong_win_length = resolve_game_config(
+            checkpoint_path=args.strong_checkpoint,
+            arg_board_size=self.board_size,
+            arg_win_length=self.win_length,
+            arg_channels=args.channels,
+            arg_conv_layers=args.conv_layers,
+            device=self.device,
+        )
+        if strong_board_size != self.board_size or strong_win_length != self.win_length:
+            raise ValueError("strong checkpoint board configuration must match the primary checkpoint")
+        self.medium_params = count_parameters(self.medium_policy)
+        self.strong_params = count_parameters(self.strong_policy)
 
     def config(self) -> dict[str, object]:
         return {
@@ -76,13 +96,24 @@ class WebGameController:
             "agent": self.args.agent,
             "mcts_sims": self.args.mcts_sims,
             "checkpoint": str(self.args.checkpoint),
-            "params": self.params,
-            "approx_mib": round(parameter_size_mib(self.params), 2),
+            "strong_checkpoint": str(self.args.strong_checkpoint),
+            "params": self.medium_params,
+            "approx_mib": round(parameter_size_mib(self.medium_params), 2),
             "service_slug": self.service_slug,
             "gateway_verify_enabled": bool(self.gateway_verify_url and self.service_verify_secret),
-            "engines": {
-                "basic": "rule_based",
-                "advanced": self.args.agent,
+            "engine_options": list(ENGINE_OPTIONS),
+            "default_engine_key": "model_medium",
+            "models": {
+                "model_medium": {
+                    "checkpoint": str(self.args.checkpoint),
+                    "params": self.medium_params,
+                    "approx_mib": round(parameter_size_mib(self.medium_params), 2),
+                },
+                "model_strong": {
+                    "checkpoint": str(self.args.strong_checkpoint),
+                    "params": self.strong_params,
+                    "approx_mib": round(parameter_size_mib(self.strong_params), 2),
+                },
             },
         }
 
@@ -128,9 +159,12 @@ class WebGameController:
 
     def describe_access(self, ticket: str) -> dict[str, object]:
         access = self.resolve_access(ticket)
+        skill_level = str(access.get("skillLevel") or "advanced")
         return {
-            "skill_level": access.get("skillLevel", "advanced"),
-            "engine": engine_for_skill_level(str(access.get("skillLevel") or "advanced"), self.args.agent),
+            "skill_level": skill_level,
+            "engine": engine_for_skill_level(skill_level, self.args.agent),
+            "default_engine_key": default_engine_key_for_skill_level(skill_level),
+            "allowed_engine_keys": list(allowed_engine_keys_for_skill_level(skill_level)),
             "subject_type": access.get("subjectType", "unknown"),
             "subject_id": access.get("subjectId"),
             "display_name": access.get("displayName"),
@@ -184,12 +218,14 @@ class WebGameController:
         self,
         board_payload: object,
         ticket: str,
+        engine_key_payload: object | None = None,
         current_player_payload: object | None = None,
         mcts_sims_payload: object | None = None,
         c_puct_payload: object | None = None,
     ) -> dict[str, object]:
         access = self.resolve_access(ticket)
         skill_level = str(access.get("skillLevel") or "advanced")
+        engine_key = resolve_engine_choice(skill_level, engine_key_payload)
         if not isinstance(board_payload, list) or len(board_payload) != self.board_size:
             raise ValueError(f"board must be a {self.board_size}x{self.board_size} nested list")
         if any(not isinstance(row, list) or len(row) != self.board_size for row in board_payload):
@@ -232,16 +268,16 @@ class WebGameController:
         except (TypeError, ValueError) as exc:
             raise ValueError("mcts_sims must be int and c_puct must be float") from exc
 
-        action, engine = choose_action_for_skill_level(
-            advanced_agent=self.args.agent,
-            skill_level=skill_level,
-            choose_basic=lambda: choose_heuristic_action(
+        if engine_key == "rule_based":
+            action = choose_heuristic_action(
                 board=board,
                 current_player=current_player,
                 win_length=self.win_length,
-            ),
-            choose_advanced=lambda: choose_ai_action(
-                policy=self.policy,
+            )
+        else:
+            policy = self.medium_policy if engine_key == "model_medium" else self.strong_policy
+            action = choose_ai_action(
+                policy=policy,
                 board=board,
                 current_player=current_player,
                 win_length=self.win_length,
@@ -249,8 +285,7 @@ class WebGameController:
                 agent=self.args.agent,
                 mcts_sims=mcts_sims,
                 c_puct=c_puct,
-            )[0],
-        )
+            )[0]
         row, col = action_to_coords(action, self.board_size)
         return {
             "row": int(row),
@@ -258,7 +293,7 @@ class WebGameController:
             "action": int(action),
             "player": "X" if current_player == 1 else "O",
             "player_value": int(current_player),
-            "engine": engine,
+            "engine": engine_key,
             "skill_level": skill_level,
             "subject_type": access.get("subjectType", "unknown"),
             "subject_id": access.get("subjectId"),
@@ -352,6 +387,7 @@ class WebHandler(BaseHTTPRequestHandler):
                 result = self.controller.suggest_move(
                     board_payload=payload.get("board"),
                     ticket=ticket,
+                    engine_key_payload=payload.get("engine_key"),
                     current_player_payload=payload.get("current_player"),
                     mcts_sims_payload=payload.get("mcts_sims"),
                     c_puct_payload=payload.get("c_puct"),
@@ -372,6 +408,8 @@ def main() -> None:
     args = parse_args()
     if not args.checkpoint.exists():
         raise SystemExit(f"checkpoint not found: {args.checkpoint}")
+    if not args.strong_checkpoint.exists():
+        raise SystemExit(f"strong checkpoint not found: {args.strong_checkpoint}")
     controller = WebGameController(args)
     index_html = INDEX_HTML_PATH.read_bytes()
     WebHandler.controller = controller
@@ -380,7 +418,8 @@ def main() -> None:
     print(
         f"serving pure_alphazero web app on http://{args.host}:{args.port} "
         f"device={controller.device} board={controller.board_size} win={controller.win_length} "
-        f"agent={args.agent} params={controller.params} approx_mib={parameter_size_mib(controller.params):.2f}"
+        f"agent={args.agent} medium_params={controller.medium_params} "
+        f"strong_params={controller.strong_params}"
     )
     try:
         server.serve_forever()

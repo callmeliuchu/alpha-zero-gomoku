@@ -1,6 +1,13 @@
 import unittest
 
-from access_utils import choose_action_for_skill_level, engine_for_skill_level, extract_ticket
+from access_utils import (
+    allowed_engine_keys_for_skill_level,
+    choose_action_for_skill_level,
+    default_engine_key_for_skill_level,
+    engine_for_skill_level,
+    extract_ticket,
+    resolve_engine_choice,
+)
 
 
 class TicketAndEngineTest(unittest.TestCase):
@@ -39,6 +46,26 @@ class TicketAndEngineTest(unittest.TestCase):
     def test_engine_name_maps_basic_to_rule_based(self) -> None:
         self.assertEqual(engine_for_skill_level("basic", "mcts"), "rule_based")
         self.assertEqual(engine_for_skill_level("advanced", "mcts"), "mcts")
+
+    def test_advanced_skill_allows_all_engine_choices(self) -> None:
+        self.assertEqual(
+            allowed_engine_keys_for_skill_level("advanced"),
+            ("rule_based", "model_medium", "model_strong"),
+        )
+        self.assertEqual(default_engine_key_for_skill_level("advanced"), "model_medium")
+
+    def test_basic_skill_only_allows_rule_based(self) -> None:
+        self.assertEqual(allowed_engine_keys_for_skill_level("basic"), ("rule_based",))
+        self.assertEqual(default_engine_key_for_skill_level("basic"), "rule_based")
+
+    def test_engine_choice_defaults_and_validation(self) -> None:
+        self.assertEqual(resolve_engine_choice("advanced", None), "model_medium")
+        self.assertEqual(resolve_engine_choice("advanced", "model_strong"), "model_strong")
+        self.assertEqual(resolve_engine_choice("basic", "rule_based"), "rule_based")
+        with self.assertRaises(ValueError):
+            resolve_engine_choice("advanced", "unknown")
+        with self.assertRaises(ValueError):
+            resolve_engine_choice("basic", "model_strong")
 
 
 if __name__ == "__main__":
