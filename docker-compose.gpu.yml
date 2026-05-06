@@ -1,0 +1,7 @@
+services:
+  gomoku:
+    gpus:
+      - all
+    environment:
+      DEVICE: cuda
+      MCTS_SIMS: "128"
