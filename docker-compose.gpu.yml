@@ -1,7 +1,8 @@
 services:
   gomoku:
     gpus:
-      - all
+      - driver: nvidia
+        count: all
     environment:
       DEVICE: cuda
       MCTS_SIMS: "128"
