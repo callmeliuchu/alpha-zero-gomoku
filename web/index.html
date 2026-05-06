@@ -222,6 +222,34 @@
       return await res.json();
     }
 
+    function currentEngineLabel() {
+      const selected = engineOptionsByKey[engineChoiceEl.value];
+      return selected ? selected.label : "未知智能";
+    }
+
+    function updateMeta() {
+      if (!config || !access) return;
+      metaEl.textContent = `${config.board_size}x${config.board_size} 连 ${config.win_length} | 当前对手：${currentEngineLabel()} | ${access.display_name || access.subject_id || "未知用户"}`;
+    }
+
+    function populateEngineChoices() {
+      engineOptionsByKey = Object.fromEntries(config.engine_options.map((option) => [option.key, option]));
+      const allowed = new Set(access.allowed_engine_keys || []);
+      engineChoiceEl.innerHTML = "";
+      for (const option of config.engine_options) {
+        if (!allowed.has(option.key)) continue;
+        const element = document.createElement("option");
+        element.value = option.key;
+        element.textContent = option.label;
+        engineChoiceEl.appendChild(element);
+      }
+      engineChoiceEl.value = allowed.has(access.default_engine_key)
+        ? access.default_engine_key
+        : (engineChoiceEl.options[0]?.value || config.default_engine_key);
+      engineChoiceEl.disabled = engineChoiceEl.options.length <= 1;
+      updateMeta();
+    }
+
     async function reportLossGameIfNeeded() {
       if (!state || !state.done || gameReported) return;
       if (state.winner === 0 || state.winner === state.ai_player) return;
@@ -481,30 +509,3 @@
   </script>
 </body>
 </html>
-    function currentEngineLabel() {
-      const selected = engineOptionsByKey[engineChoiceEl.value];
-      return selected ? selected.label : "未知智能";
-    }
-
-    function updateMeta() {
-      if (!config || !access) return;
-      metaEl.textContent = `${config.board_size}x${config.board_size} 连 ${config.win_length} | 当前对手：${currentEngineLabel()} | ${access.display_name || access.subject_id || "未知用户"}`;
-    }
-
-    function populateEngineChoices() {
-      engineOptionsByKey = Object.fromEntries(config.engine_options.map((option) => [option.key, option]));
-      const allowed = new Set(access.allowed_engine_keys || []);
-      engineChoiceEl.innerHTML = "";
-      for (const option of config.engine_options) {
-        if (!allowed.has(option.key)) continue;
-        const element = document.createElement("option");
-        element.value = option.key;
-        element.textContent = option.label;
-        engineChoiceEl.appendChild(element);
-      }
-      engineChoiceEl.value = allowed.has(access.default_engine_key)
-        ? access.default_engine_key
-        : (engineChoiceEl.options[0]?.value || config.default_engine_key);
-      engineChoiceEl.disabled = engineChoiceEl.options.length <= 1;
-      updateMeta();
-    }
