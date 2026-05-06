@@ -5,4 +5,4 @@ services:
         count: all
     environment:
       DEVICE: cuda
-      MCTS_SIMS: "128"
+      MCTS_SIMS: "256"
